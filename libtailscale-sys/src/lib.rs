@@ -56,6 +56,15 @@ extern "C" {
         conn_out: *mut tailscale_conn,
     ) -> ::std::os::raw::c_int;
 }
+extern "C" {
+    pub fn tailscale_dial_timeout(
+        sd: tailscale,
+        network: *const ::std::os::raw::c_char,
+        addr: *const ::std::os::raw::c_char,
+        timeout_ms: u64,
+        conn_out: *mut tailscale_conn,
+    ) -> ::std::os::raw::c_int;
+}
 pub type tailscale_listener = ::std::os::raw::c_int;
 extern "C" {
     pub fn tailscale_listen(

@@ -1,7 +1,24 @@
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn copy_file(src: &Path, dst: &Path) {
+    if let Err(err) = fs::remove_file(dst) {
+        if err.kind() != ErrorKind::NotFound {
+            panic!("failed to remove {}: {err}", dst.display());
+        }
+    }
+    fs::copy(src, dst).unwrap_or_else(|err| {
+        panic!(
+            "failed to copy {} to {}: {err}",
+            src.display(),
+            dst.display()
+        )
+    });
+}
 
 fn format_compiler_command(tool: Command) -> OsString {
     let mut cmd = tool.get_program().to_os_string();
@@ -18,8 +35,27 @@ fn main() {
     println!("cargo:rerun-if-changed=libtailscale/tailscale.go");
     println!("cargo:rerun-if-changed=libtailscale/go.mod");
     println!("cargo:rerun-if-changed=libtailscale/go.sum");
+    println!("cargo:rerun-if-changed=extra/dial_timeout.go");
+    println!("cargo:rerun-if-changed=extra/dial_timeout.c");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let go_src_dir = out_dir.join("libtailscale-src");
+    fs::create_dir_all(&go_src_dir).expect("failed to create Go build directory");
+    for file in [
+        "tailscale.h",
+        "tailscale.c",
+        "tailscale.go",
+        "go.mod",
+        "go.sum",
+    ] {
+        copy_file(
+            &Path::new("libtailscale").join(file),
+            &go_src_dir.join(file),
+        );
+    }
+    for file in ["dial_timeout.go", "dial_timeout.c"] {
+        copy_file(&Path::new("extra").join(file), &go_src_dir.join(file));
+    }
     let host = env::var("HOST").unwrap();
     let target = env::var("TARGET").unwrap();
 
@@ -130,7 +166,7 @@ fn main() {
     let status = cmd
         .args(["build", "-x", "-buildmode=c-archive", "-o"])
         .arg(out_dir.join("libtailscale.a"))
-        .current_dir("libtailscale")
+        .current_dir(&go_src_dir)
         .status()
         .expect("go build command failed to start");
     assert!(status.success());

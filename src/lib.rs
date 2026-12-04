@@ -3,6 +3,7 @@ use std::iter::FusedIterator;
 use std::net::{IpAddr, TcpStream};
 use std::os::fd::FromRawFd;
 use std::os::raw::{c_char, c_int};
+use std::time::Duration;
 
 use libtailscale_sys::*;
 
@@ -174,6 +175,42 @@ impl Tailscale {
                 self.inner,
                 c_network.as_ptr(),
                 c_address.as_ptr(),
+                &mut conn,
+            )
+        };
+        if ret != 0 {
+            Err(self.last_error())
+        } else {
+            Ok(unsafe { TcpStream::from_raw_fd(conn) })
+        }
+    }
+
+    /// Connect to the address on the tailnet, bounding the dial with `timeout`.
+    ///
+    /// Unlike dropping a Rust future wrapping [`Tailscale::dial`], this passes
+    /// a `context.WithTimeout` into `tsnet.Server.Dial`, so the Go dial
+    /// terminates and unblocks the calling thread when the deadline expires.
+    ///
+    /// * `network` is a string of the form "tcp", "udp", etc.
+    /// * `address` is a string of an IP address or domain name.
+    ///
+    /// It will start the server if it has not been started yet.
+    pub fn dial_timeout(
+        &self,
+        network: &str,
+        address: &str,
+        timeout: Duration,
+    ) -> Result<TcpStream, String> {
+        let c_network = CString::new(network).unwrap();
+        let c_address = CString::new(address).unwrap();
+        let timeout_ms = duration_to_timeout_ms(timeout);
+        let mut conn = 0;
+        let ret = unsafe {
+            tailscale_dial_timeout(
+                self.inner,
+                c_network.as_ptr(),
+                c_address.as_ptr(),
+                timeout_ms,
                 &mut conn,
             )
         };
@@ -384,3 +421,36 @@ impl<'a> Iterator for Incoming<'a> {
 }
 
 impl FusedIterator for Incoming<'_> {}
+
+fn duration_to_timeout_ms(timeout: Duration) -> u64 {
+    if timeout.is_zero() {
+        0
+    } else {
+        u64::try_from(timeout.as_millis().max(1)).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_ms_conversion_preserves_nonzero_and_clamps() {
+        assert_eq!(duration_to_timeout_ms(Duration::ZERO), 0);
+        assert_eq!(duration_to_timeout_ms(Duration::from_nanos(1)), 1);
+        assert_eq!(duration_to_timeout_ms(Duration::from_millis(250)), 250);
+        assert_eq!(duration_to_timeout_ms(Duration::from_secs(10)), 10_000);
+        assert_eq!(duration_to_timeout_ms(Duration::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn dial_timeout_on_invalid_handle_returns_ebadf() {
+        let c_network = CString::new("tcp").unwrap();
+        let c_address = CString::new("100.64.0.1:4000").unwrap();
+        let mut conn = 0;
+        let ret = unsafe {
+            tailscale_dial_timeout(-1, c_network.as_ptr(), c_address.as_ptr(), 50, &mut conn)
+        };
+        assert_eq!(ret, libc::EBADF);
+    }
+}
